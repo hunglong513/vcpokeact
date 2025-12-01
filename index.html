@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+
+<!-- icon, 放入你的 icon.png -->
+<link rel="icon" type="image/png" href="./icon.png">
+<link rel="apple-touch-icon" href="./icon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./icon.png">
+
+<title>Pokémon GO 活動追蹤器（修正版）</title>
+
+<style>
+  :root{
+    --blue:#2a75bb;
+    --deep:#3b4cca;
+    --yellow:#ffcb05;
+    --bg:#e7f0ff;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;
+    font-family: "Arial", "Noto Sans TC", sans-serif;
+    background:var(--bg);
+    height:100vh;
+    display:flex;
+  }
+
+  .container{display:flex; width:100%; height:100%;}
+  .left{
+    width:40%;
+    background:linear-gradient(180deg,var(--yellow),#ffd86b);
+    padding:20px;
+    border-right:6px solid var(--deep);
+    overflow:auto;
+  }
+  .right{
+    width:60%;
+    padding:20px;
+    overflow:auto;
+    background:#f3f8ff;
+  }
+
+  h2{color:var(--deep); margin:8px 0 16px}
+
+  label{display:block; color:var(--blue); font-weight:700; margin-top:10px}
+  input[type="text"], input[type="datetime-local"], textarea, select {
+    width:100%;
+    padding:10px;
+    border-radius:10px;
+    border:2px solid var(--blue);
+    background:#fff;
+    margin-top:6px;
+  }
+
+  textarea{resize:vertical}
+
+  #submitBtn{
+    margin-top:14px;
+    width:100%;
+    background:var(--deep);
+    color:#fff;
+    border:none;
+    padding:12px;
+    font-weight:700;
+    border-radius:12px;
+    cursor:pointer;
+  }
+  #submitBtn:active{transform:translateY(1px)}
+
+  /* 活動卡片 */
+  .event-item{
+    background:#fff;
+    border-radius:12px;
+    padding:14px;
+    margin-bottom:14px;
+    border:3px solid var(--blue);
+    position:relative;
+  }
+  .event-header{display:flex; justify-content:space-between; align-items:center; gap:10px}
+  .event-title{font-size:18px; color:#d90429; font-weight:800}
+  .event-time{color:var(--blue); font-size:13px}
+  .countdown{color:#ff6f00; font-weight:800; margin-top:8px}
+  .btns{display:flex; gap:8px; margin-top:10px}
+  .btn-small{flex:1; padding:8px; border-radius:8px; border:none; font-weight:700; cursor:pointer}
+  .btn-edit{background:#4caf50; color:#fff}
+  .btn-del{background:#e53935; color:#fff}
+
+  .detail{
+    margin-top:10px;
+    background:#f0f7ff;
+    padding:10px;
+    border-radius:8px;
+    border:1px dashed #cce0ff;
+    display:none;
+    white-space:pre-wrap;
+  }
+
+  @media (max-width:800px){
+    .container{flex-direction:column}
+    .left, .right{width:100%; height:auto}
+  }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <!-- 左側：表單 -->
+  <div class="left">
+    <h2 id="formTitle">➕ 新增 Pokémon GO 活動</h2>
+
+    <label>活動主題（必填）</label>
+    <input id="titleInput" type="text" placeholder="社群日 / 雙倍星塵 / 特別活動">
+
+    <label>開始時間（請用月曆選擇）</label>
+    <input id="startInput" type="datetime-local">
+
+    <label>結束時間（請用月曆選擇）</label>
+    <input id="endInput" type="datetime-local">
+
+    <label>活動內容（可填重點）</label>
+    <textarea id="contentInput" rows="5" placeholder="例如：x3 星塵、限定招式、色違機率上升..."></textarea>
+
+    <button id="submitBtn">新增活動</button>
+  </div>
+
+  <!-- 右側：清單 -->
+  <div class="right">
+    <h2>📅 活動列表</h2>
+    <div id="eventList"></div>
+  </div>
+</div>
+
+<script>
+/* ---------- 資料與元素 ---------- */
+const STORAGE_KEY = "pg_events";
+let events = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); // array of {id,title,start,end,content}
+let editingId = null;
+
+const titleInput = document.getElementById("titleInput");
+const startInput = document.getElementById("startInput");
+const endInput = document.getElementById("endInput");
+const contentInput = document.getElementById("contentInput");
+const submitBtn = document.getElementById("submitBtn");
+const formTitle = document.getElementById("formTitle");
+const eventList = document.getElementById("eventList");
+
+/* ---------- Helper: 存取 ---------- */
+function saveEvents(){
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(events));
+}
+
+/* ---------- Helper: 倒數計算（回傳物件 + 格式化字串） ---------- */
+function calcCountdown(startIso, endIso){
+  const now = new Date();
+  const start = new Date(startIso);
+  const end = new Date(endIso);
+
+  if (now < start) {
+    // 尚未開始 -> 倒數到開始
+    const ms = start - now;
+    return { state: "notStarted", ms, text: formatMs(ms, "距開始") };
+  } else if (now >= start && now <= end) {
+    // 進行中 -> 倒數到結束
+    const ms = end - now;
+    return { state: "running", ms, text: formatMs(ms, "距結束") };
+  } else {
+    return { state: "finished", ms: 0, text: "已結束" };
+  }
+}
+
+function formatMs(ms, prefix = ""){
+  if (ms <= 0) return prefix ? `${prefix}：0秒` : "0秒";
+  let s = Math.floor(ms / 1000);
+  const days = Math.floor(s / 86400); s -= days * 86400;
+  const hours = Math.floor(s / 3600); s -= hours * 3600;
+  const minutes = Math.floor(s / 60); s -= minutes * 60;
+  const seconds = s;
+  return `${prefix}：${days}天 ${hours}時 ${minutes}分 ${seconds}秒`;
+}
+
+/* ---------- Render：建立 DOM 並掛監聽（安全、不使用 inline onclick） ---------- */
+function renderEvents(){
+  eventList.innerHTML = "";
+
+  // sort by start time ascending
+  const sorted = [...events].sort((a,b) => new Date(a.start) - new Date(b.start));
+
+  sorted.forEach(ev => {
+    const card = document.createElement("div");
+    card.className = "event-item";
+    card.dataset.id = ev.id;
+
+    const header = document.createElement("div");
+    header.className = "event-header";
+
+    const left = document.createElement("div");
+    left.innerHTML = `<div class="event-title">${escapeHtml(ev.title)}</div>
+                      <div class="event-time">📅 ${ev.start.replace("T"," ")} ～ ${ev.end.replace("T"," ")}</div>`;
+
+    const right = document.createElement("div");
+    const cd = document.createElement("div");
+    cd.className = "countdown";
+    cd.id = `cd_${ev.id}`;
+    // 先填初始倒數文字（會被 interval 更新）
+    const status = calcCountdown(ev.start, ev.end);
+    cd.textContent = status.text;
+
+    right.appendChild(cd);
+
+    header.appendChild(left);
+    header.appendChild(right);
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "btns";
+    const editBtn = document.createElement("button");
+    editBtn.className = "btn-small btn-edit";
+    editBtn.textContent = "✏ 修改";
+    editBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      startEdit(ev.id);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn-small btn-del";
+    delBtn.textContent = "🗑 刪除";
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteSingle(ev.id);
+    });
+
+    btnRow.appendChild(editBtn);
+    btnRow.appendChild(delBtn);
+
+    const detail = document.createElement("div");
+    detail.className = "detail";
+    detail.id = `detail_${ev.id}`;
+    detail.textContent = ev.content || "(無活動內容)";
+
+    // 點整個卡片切換顯示詳細內容
+    card.addEventListener("click", () => {
+      detail.style.display = detail.style.display === "block" ? "none" : "block";
+    });
+
+    card.appendChild(header);
+    card.appendChild(btnRow);
+    card.appendChild(detail);
+
+    eventList.appendChild(card);
+  });
+}
+
+/* ---------- 新增 / 更新 ---------- */
+function addNew(){
+  const title = titleInput.value.trim();
+  const start = startInput.value;
+  const end = endInput.value;
+  const content = contentInput.value.trim();
+
+  if(!title || !start || !end){
+    alert("請填寫活動主題、開始與結束時間");
+    return;
+  }
+  // 輕度驗證：結束必須晚於開始
+  if(new Date(end) <= new Date(start)){
+    alert("結束時間必須晚於開始時間");
+    return;
+  }
+
+  const item = {
+    id: Date.now(),
+    title,
+    start,
+    end,
+    content
+  };
+  events.push(item);
+  saveEvents();
+  renderEvents();
+  clearForm();
+  // 立即更新 countdown（確保剛新增就顯示正確）
+  updateAllCountdowns();
+}
+
+function startEdit(id){
+  const ev = events.find(x=>x.id===id);
+  if(!ev) return;
+  editingId = id;
+  titleInput.value = ev.title;
+  startInput.value = ev.start;
+  endInput.value = ev.end;
+  contentInput.value = ev.content;
+  formTitle.textContent = "✏ 編輯活動";
+  submitBtn.textContent = "更新活動";
+  submitBtn.removeEventListener("click", addNewWrapper);
+  submitBtn.addEventListener("click", updateExistingWrapper);
+}
+
+function updateExisting(){
+  if(!editingId) return;
+  const ev = events.find(x=>x.id===editingId);
+  if(!ev) return;
+
+  const title = titleInput.value.trim();
+  const start = startInput.value;
+  const end = endInput.value;
+  const content = contentInput.value.trim();
+
+  if(!title || !start || !end){
+    alert("請填寫活動主題、開始與結束時間");
+    return;
+  }
+  if(new Date(end) <= new Date(start)){
+    alert("結束時間必須晚於開始時間");
+    return;
+  }
+
+  ev.title = title;
+  ev.start = start;
+  ev.end = end;
+  ev.content = content;
+
+  saveEvents();
+  renderEvents();
+  clearForm();
+
+  // restore submitBtn to add mode
+  submitBtn.removeEventListener("click", updateExistingWrapper);
+  submitBtn.addEventListener("click", addNewWrapper);
+  submitBtn.textContent = "新增活動";
+  formTitle.textContent = "➕ 新增 Pokémon GO 活動";
+  editingId = null;
+}
+
+/* wrapper functions so we can add/remove listeners cleanly */
+const addNewWrapper = (e) => { e?.preventDefault(); addNew(); };
+const updateExistingWrapper = (e) => { e?.preventDefault(); updateExisting(); };
+
+/* ---------- 刪除單一 ---------- */
+function deleteSingle(id){
+  if(!confirm("確定要刪除這筆活動嗎？")) return;
+  events = events.filter(x => x.id !== id);
+  saveEvents();
+  renderEvents();
+}
+
+/* ---------- 清空表單 ---------- */
+function clearForm(){
+  titleInput.value = "";
+  startInput.value = "";
+  endInput.value = "";
+  contentInput.value = "";
+  editingId = null;
+  formTitle.textContent = "➕ 新增 Pokémon GO 活動";
+  submitBtn.textContent = "新增活動";
+}
+
+/* ---------- 更新所有倒數（每秒） ---------- */
+function updateAllCountdowns(){
+  events.forEach(ev => {
+    const el = document.getElementById(`cd_${ev.id}`);
+    if (!el) return;
+    const stat = calcCountdown(ev.start, ev.end);
+    el.textContent = stat.text;
+    // 切換樣式或顏色可在此處控制（未做）
+  });
+}
+
+/* ---------- 安全輸出（避免 HTML 注入） ---------- */
+function escapeHtml(str){
+  if(!str) return "";
+  return str.replaceAll("&","&amp;")
+            .replaceAll("<","&lt;")
+            .replaceAll(">","&gt;")
+            .replaceAll('"',"&quot;")
+            .replaceAll("'","&#039;");
+}
+
+/* ---------- 初始化 ---------- */
+function init(){
+  // 綁定 submit 按鈕（預設為新增）
+  submitBtn.addEventListener("click", addNewWrapper);
+
+  // render
+  renderEvents();
+  updateAllCountdowns();
+
+  // 每秒更新倒數（1秒）
+  setInterval(() => {
+    updateAllCountdowns();
+  }, 1000);
+}
+
+init();
+</script>
+</body>
+</html>
